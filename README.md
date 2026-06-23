@@ -1,6 +1,8 @@
-# Automata v1
+# Automata
 
-Aplicacion Java que abre una ventana nueva del navegador por defecto con WhatsApp Web, Discord y YouTube, y monitoriza la pestaña activa imprimiendo cambios en terminal.
+Aplicacion Java que abre una ventana nueva del navegador por defecto con WhatsApp Web, Discord y YouTube, y monitoriza pestañas imprimiendo cambios en terminal.
+
+Incluye **dos versiones** conservadas en el mismo repositorio para estudio: v1 (pestaña activa) y v2 (multi-pestaña con eventos en background).
 
 ## Documentacion para aprendizaje
 
@@ -36,7 +38,26 @@ chmod +x run.sh
 ./run.sh
 ```
 
-## Comportamiento
+Al arrancar aparece un **menu de versiones**. Tambien puedes elegir directamente:
+
+```bash
+./run.sh --v1    # pestaña activa (comportamiento original)
+./run.sh --v2    # multi-pestaña ACTIVE/BACKGROUND/OPEN/CLOSE
+./run.sh --help
+```
+
+## Versiones
+
+| | v1 | v2 |
+|--|----|----|
+| Pestañas | Solo la activa | Conocidas (WhatsApp, Discord, YouTube) |
+| Eventos | `ACTIVE` | `OPEN`, `CLOSE`, `ACTIVE`, `BACKGROUND` |
+| Clases monitor | `TabMonitor` | `MultiTabMonitor` |
+| Runner | `automata.v1.AutomataV1Runner` | `automata.v2.AutomataV2Runner` |
+
+El codigo de v1 permanece intacto para comparar con v2 durante el aprendizaje.
+
+## Comportamiento (comun a v1 y v2)
 
 1. Detecta el navegador por defecto del sistema.
 2. Lista los perfiles Chromium detectados y permite elegir uno (Enter = primera opcion).
@@ -44,16 +65,24 @@ chmod +x run.sh
    - https://web.whatsapp.com
    - https://discord.com/app
    - https://www.youtube.com
-3. Espera 4 segundos y entra en modo monitor (poll cada 500 ms).
-4. Imprime en terminal solo cuando cambia la pestaña/ventana activa.
+4. Espera a que CDP responda y entra en modo monitor (poll cada 500 ms).
 5. Finaliza con `Ctrl+C`.
 
-## Formato de log
+## Formato de log v1
 
 ```
-[14:30:01] ACTIVE | WHATSAPP | class=Google-chrome | title=WhatsApp
-[14:30:05] ACTIVE | DISCORD  | class=Google-chrome | title=general | Servidor - Discord
-[14:30:10] ACTIVE | YOUTUBE  | class=Google-chrome | title=YouTube
+[14:30:01] ACTIVE | WHATSAPP | url=https://web.whatsapp.com | title=WhatsApp
+[14:30:05] ACTIVE | DISCORD  | url=https://discord.com/... | title=general - Discord
+[14:30:10] ACTIVE | YOUTUBE  | url=https://www.youtube.com | title=YouTube
+```
+
+## Formato de log v2
+
+```
+[14:30:01] ACTIVE     | WHATSAPP | url=... | title=WhatsApp
+[14:30:08] BACKGROUND | DISCORD  | url=... | title=(2) general - Discord
+[14:30:12] ACTIVE     | YOUTUBE  | url=... | title=Video - YouTube
+[14:30:20] CLOSE      | YOUTUBE  | url=... | title=YouTube
 ```
 
 Si la ventana activa no es un navegador, se marca `(non_browser)`.
@@ -66,23 +95,34 @@ Automata/
 ├── run.sh
 ├── README.md
 └── src/automata/
-    ├── AutomataApp.java
+    ├── AutomataApp.java      ← Menu y router de versiones
+    ├── VersionMenu.java
+    ├── LaunchCoordinator.java
+    ├── v1/AutomataV1Runner.java
+    ├── v2/AutomataV2Runner.java
     ├── core/
     ├── matching/
     ├── browser/
-    │   ├── BrowserProfiles.java
-    │   ├── ChromiumProfileDiscovery.java
-    │   ├── ChromiumUserProfile.java
-    │   ├── ProfileSelector.java
-    ├── platform/linux/
-    └── monitor/
+    ├── monitor/
+    │   ├── TabMonitor.java       ← v1 (sin cambios)
+    │   └── MultiTabMonitor.java  ← v2
+    └── platform/
+        ├── cdp/
+        └── linux/
 ```
 
-## Limitaciones v1
+## Limitaciones
 
-- Solo detecta la pestaña **actualmente enfocada**, no el estado de todas las pestañas en background.
-- La identificacion se basa en el titulo de ventana (sin URL directa).
-- Si el navegador por defecto no soporta ventana nueva con multiples URLs, se usa fallback con `xdg-open` (una sola pestaña).
+### v1
+
+- Solo detecta la pestaña **actualmente enfocada**.
+- La identificacion se basa en URL y titulo via CDP.
+
+### v2
+
+- Solo monitoriza sitios conocidos (`WHATSAPP`, `DISCORD`, `YOUTUBE`); pestañas `UNKNOWN` se ignoran.
+- Solo metadatos CDP (url/titulo); no lee el DOM ni contadores de no leidos.
+- Chrome puede retrasar actualizaciones de titulo en pestañas en background.
 
 ## Compilacion manual
 
@@ -90,4 +130,5 @@ Automata/
 mkdir -p out
 find src -name '*.java' -print0 | xargs -0 javac -d out
 java -cp out automata.AutomataApp
+java -cp out automata.AutomataApp --v2
 ```

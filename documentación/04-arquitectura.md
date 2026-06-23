@@ -8,16 +8,21 @@ Automata está organizado en **capas** y **paquetes** para que cada parte tenga 
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│  AutomataApp (orquestación)                             │
-│  Une browser + monitor + config                         │
+│  AutomataApp (menu + router)                            │
+│  VersionMenu → v1.AutomataV1Runner | v2.AutomataV2Runner│
 └───────────────────────────┬─────────────────────────────┘
+                            │
+                            ▼
+                  ┌───────────────────┐
+                  │ LaunchCoordinator │  ← compartido v1/v2
+                  └─────────┬─────────┘
                             │
         ┌───────────────────┼───────────────────┐
         ▼                   ▼                   ▼
 ┌───────────────┐   ┌───────────────┐   ┌───────────────┐
 │    browser    │   │    monitor    │   │   matching    │
-│ Abrir Chrome  │   │ Bucle + logs  │   │ URL → Site    │
-│ Perfiles CDP  │   │ TabReader ◄───┼───│ SiteMatcher   │
+│ Abrir Chrome  │   │ TabMonitor v1 │   │ URL → Site    │
+│ Perfiles CDP  │   │ MultiTab v2   │   │ SiteMatcher   │
 └───────┬───────┘   └───────┬───────┘   └───────┬───────┘
         │                   │                   │
         │                   │                   ▼
@@ -42,9 +47,19 @@ Automata está organizado en **capas** y **paquetes** para que cada parte tenga 
 
 | Archivo | Rol |
 |---------|-----|
-| `AutomataApp.java` | Punto de entrada: coordina perfil, lanzamiento, espera CDP y monitor. |
+| `AutomataApp.java` | Punto de entrada: menu de versiones o args `--v1`/`--v2`. |
+| `VersionMenu.java` | Menu interactivo y parseo de argumentos. |
+| `LaunchCoordinator.java` | Secuencia compartida: perfil → navegador → espera CDP. |
+| `LaunchSession.java` | Record con datos del lanzamiento (puerto, perfil, urls). |
 
-Es el **director de orquesta**: poco lógica de negocio, muchas llamadas a otros componentes.
+### `automata.v1` y `automata.v2`
+
+| Archivo | Rol |
+|---------|-----|
+| `AutomataV1Runner.java` | Orquestacion v1: `CdpTabReader` + `TabMonitor` (codigo original). |
+| `AutomataV2Runner.java` | Orquestacion v2: `CdpTabReader.readAllTabs()` + `MultiTabMonitor`. |
+
+Ambos runners reutilizan `LaunchCoordinator` y el paquete `browser` sin duplicar logica de lanzamiento.
 
 ---
 
@@ -55,7 +70,8 @@ Modelos de datos compartidos. Sin dependencias de red, procesos ni Linux.
 | Tipo | Qué representa |
 |------|------------------|
 | `Site` (enum) | Sitio conocido: WHATSAPP, DISCORD, YOUTUBE, UNKNOWN |
-| `TabContext` (record) | Instantánea: sitio, título, clase ventana, URL, si es navegador, cuándo se detectó |
+| `TabContext` (record) | Instantánea: sitio, título, URL, targetId CDP, focused, cuándo se detectó |
+| `TabEvent` (enum) | Evento v2: OPEN, CLOSE, ACTIVE, BACKGROUND |
 
 **Por qué separarlo:** el monitor, el matcher y los readers hablan el mismo “idioma” sin acoplarse a CDP.
 
@@ -94,10 +110,12 @@ Todo lo relacionado con **abrir el navegador** y **configurar CDP/perfiles**.
 
 | Clase | Rol |
 |-------|-----|
-| `TabReader` (interface) | `readActiveTab()` — abstrae CDP vs X11 |
-| `TabMonitor` | Poll cada 500 ms, diff, formato de log |
+| `TabReader` (interface) | `readActiveTab()` — abstrae CDP vs X11 (v1) |
+| `MultiTabReader` (interface) | `readAllTabs()` — lista de pestañas conocidas (v2) |
+| `TabMonitor` | Poll 500 ms, diff, log `ACTIVE` (v1, sin cambios) |
+| `MultiTabMonitor` | Poll 500 ms, diff multi-pestaña, eventos OPEN/CLOSE/ACTIVE/BACKGROUND (v2) |
 
-**Por qué la interfaz `TabReader`:** en Wayland usas `CdpTabReader`; en X11 podrías usar `X11TabReader` sin reescribir `TabMonitor`.
+**Por qué dos interfaces:** v1 solo necesita una pestaña; v2 necesita una lista. `CdpTabReader` implementa ambas.
 
 ---
 
@@ -110,7 +128,7 @@ Integración con Chrome DevTools Protocol.
 | `CdpHttpClient` | HTTP a `/json/list`, detectar puerto activo |
 | `CdpJsonParser` | Parseo manual de JSON (sin librería externa) |
 | `CdpTarget` (record) | id, title, url, webSocketDebuggerUrl |
-| `CdpTabReader` | Implementa `TabReader` vía CDP |
+| `CdpTabReader` | Implementa `TabReader` y `MultiTabReader` vía CDP |
 | `CdpFocusChecker` | WebSocket + `document.hasFocus()` |
 
 **Por qué `platform`:** código específico de Chromium/Linux; no pertenece al dominio genérico `core`.
@@ -127,7 +145,7 @@ Alternativa X11 y utilidades de sesión.
 | `LinuxActiveWindowReader` | `xdotool` + `xprop` → ventana activa |
 | `X11TabReader` | Implementa `TabReader` vía X11 |
 
-En la versión actual, `AutomataApp` usa directamente `CdpTabReader`. Estas clases quedan para evolución o entornos X11.
+En la version actual, los runners v1/v2 usan `CdpTabReader`. `X11TabReader` queda para evolucion o entornos X11.
 
 ---
 
@@ -135,13 +153,15 @@ En la versión actual, `AutomataApp` usa directamente `CdpTabReader`. Estas clas
 
 ```
 AutomataApp
-  → browser.* (launcher, perfiles, CdpConfig)
-  → matching.SiteMatcher
-  → monitor.TabMonitor
-  → platform.cdp.CdpTabReader
-       → CdpHttpClient, CdpFocusChecker, CdpJsonParser
-       → matching.SiteMatcher
-       → core.TabContext
+  → VersionMenu (eleccion v1/v2)
+  → AutomataV1Runner | AutomataV2Runner
+       → LaunchCoordinator → browser.*
+  v1:
+       → monitor.TabMonitor + TabReader
+       → platform.cdp.CdpTabReader.readActiveTab()
+  v2:
+       → monitor.MultiTabMonitor + MultiTabReader
+       → platform.cdp.CdpTabReader.readAllTabs()
 ```
 
 `TabMonitor` solo conoce `TabReader`, no `CdpHttpClient`. Eso es **inversión de dependencias**: el monitor depende de una abstracción, no de CDP.
@@ -187,8 +207,9 @@ AutomataApp
 | Nuevo sitio (p. ej. Gmail) | Añadir valor a `Site`, reglas en `SiteMatcher` |
 | Más URLs al abrir | Modificar `SiteTabs.DEFAULT_V1` |
 | Soporte X11 como principal | En `AutomataApp`, elegir `X11TabReader` si `!WaylandSupport.isWayland()` |
-| Log a archivo | Extender `TabMonitor.printContext` |
-| GUI | Nueva capa que consuma `TabReader` sin cambiar CDP |
+| Log a archivo | Extender `TabMonitor` o `MultiTabMonitor` |
+| GUI | Nueva capa que consuma `TabReader`/`MultiTabReader` |
+| v3 DOM/events | Capa `SiteObserver` con WebSocket persistente por pestaña |
 
 ---
 

@@ -1,14 +1,17 @@
 package automata.platform.cdp;
 
+import automata.core.Site;
 import automata.core.TabContext;
 import automata.matching.SiteMatcher;
+import automata.monitor.MultiTabReader;
 import automata.monitor.TabReader;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-public class CdpTabReader implements TabReader {
+public class CdpTabReader implements TabReader, MultiTabReader {
 
     private final CdpHttpClient httpClient;
     private final CdpFocusChecker focusChecker;
@@ -30,11 +33,11 @@ public class CdpTabReader implements TabReader {
 
             for (CdpTarget target : targets) {
                 if (focusChecker.hasFocus(target)) {
-                    return Optional.of(toContext(target));
+                    return Optional.of(toContext(target, false));
                 }
             }
 
-            return Optional.of(toContext(targets.get(0)));
+            return Optional.of(toContext(targets.get(0), false));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Optional.empty();
@@ -43,7 +46,40 @@ public class CdpTabReader implements TabReader {
         }
     }
 
-    private TabContext toContext(CdpTarget target) {
-        return siteMatcher.match(target.url(), target.title(), "cdp");
+    @Override
+    public List<TabContext> readAllTabs() {
+        try {
+            List<CdpTarget> targets = httpClient.listPageTargets();
+            List<TabContext> result = new ArrayList<>();
+
+            for (CdpTarget target : targets) {
+                boolean focused = focusChecker.hasFocus(target);
+                TabContext context = toContext(target, focused);
+                if (context.site() != Site.UNKNOWN) {
+                    result.add(context);
+                }
+            }
+
+            return result;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    private TabContext toContext(CdpTarget target, boolean focused) {
+        TabContext base = siteMatcher.match(target.url(), target.title(), "cdp");
+        return new TabContext(
+                base.site(),
+                base.windowTitle(),
+                base.windowClass(),
+                base.url(),
+                base.browserWindow(),
+                base.detectedAt(),
+                target.id(),
+                focused
+        );
     }
 }

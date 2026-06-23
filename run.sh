@@ -103,4 +103,4 @@ echo "Compilando Automata..."
 javac -d "$OUT" "${JAVA_FILES[@]}"
 
 echo "Ejecutando Automata..."
-java -cp "$OUT" automata.AutomataApp
+java -cp "$OUT" automata.AutomataApp "$@"

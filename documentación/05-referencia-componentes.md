@@ -12,13 +12,13 @@ Script Bash de arranque.
 
 - Verifica e instala dependencias del sistema (`default-jdk`, `xdotool`, `xdg-utils`, `x11-utils`).
 - Compila con `javac -d out` todos los `.java` bajo `src/`.
-- Ejecuta `java -cp out automata.AutomataApp`.
+- Ejecuta `java -cp out automata.AutomataApp "$@"` (reenvia args como `--v1`/`--v2`).
 
 **Por qué existe:** un solo comando para compilar y correr sin Maven/Gradle.
 
 ### `README.md`
 
-Guía técnica breve en la raíz del proyecto (requisitos, ejecución, limitaciones v1).
+Guía técnica breve en la raíz del proyecto (requisitos, versiones v1/v2, ejecución).
 
 ### `documentación/`
 
@@ -28,17 +28,53 @@ Guía de aprendizaje ampliada para quien lee el código por primera vez. Empieza
 
 ## `automata.AutomataApp`
 
-**Qué hace:** orquesta el programa completo.
+**Qué hace:** punto de entrada. Muestra menu de versiones o parsea `--v1`/`--v2`/`--help`, y delega en el runner correspondiente.
 
 | Paso | Código / componente |
 |------|---------------------|
-| URLs | `SiteTabs.DEFAULT_V1` |
-| Perfil | `ChromiumProfileDiscovery` → `ProfileSelector` → `CdpConfig.setSelectedProfile` |
-| Navegador | `DefaultBrowserLauncher.openDefaultWindowWithTabs` |
-| Espera CDP | `waitForCdp` con `CdpHttpClient.isReady()` |
-| Monitor | `CdpTabReader` + `TabMonitor.runForever()` |
+| Args | `VersionMenu.parseArgs(args)` |
+| Menu | `VersionMenu.prompt()` si no hay args |
+| v1 | `AutomataV1Runner.run()` |
+| v2 | `AutomataV2Runner.run()` |
 
-**Constantes:** `CDP_READY_ATTEMPTS = 20`, `CDP_READY_DELAY_MS = 500`.
+---
+
+## `automata.VersionMenu`
+
+**Qué hace:** menu interactivo y parseo de argumentos CLI.
+
+- Opciones: `1` (v1), `2` (v2), `q` (salir).
+- Args: `--v1`, `--v2`, `--help`.
+
+---
+
+## `automata.LaunchCoordinator` y `LaunchSession`
+
+**Qué hace:** secuencia compartida de arranque (extraida del antiguo `AutomataApp`).
+
+| Paso | Componente |
+|------|------------|
+| Perfil | `ChromiumProfileDiscovery` → `ProfileSelector` → `CdpConfig` |
+| Navegador | `DefaultBrowserLauncher.openDefaultWindowWithTabs` |
+| Espera CDP | `waitForCdp` (20 intentos × 500 ms) |
+
+Devuelve `LaunchSession(browserName, urls, debugPort, selectedProfile)`.
+
+---
+
+## `automata.v1.AutomataV1Runner`
+
+**Qué hace:** orquestacion v1 (comportamiento original intacto).
+
+`LaunchCoordinator` → `CdpTabReader` + `TabMonitor.runForever()`.
+
+---
+
+## `automata.v2.AutomataV2Runner`
+
+**Qué hace:** orquestacion v2 multi-pestaña.
+
+`LaunchCoordinator` → `CdpTabReader.readAllTabs()` + `MultiTabMonitor.runForever()`.
 
 ---
 
@@ -62,8 +98,14 @@ Campos:
 | `url` | `String` | URL si CDP la proporciona |
 | `browserWindow` | `boolean` | ¿Parece navegador? |
 | `detectedAt` | `Instant` | Momento de detección |
+| `targetId` | `String` | ID CDP (v2; vacio en v1/X11) |
+| `focused` | `boolean` | Si la pestaña tiene foco (v2) |
 
-Constructor auxiliar sin URL (cadena vacía por defecto) para lectores X11.
+Constructores auxiliares sin URL ni targetId delegan defaults (`""`, `false`).
+
+### `TabEvent.java` (enum)
+
+Valores v2: `OPEN`, `CLOSE`, `ACTIVE`, `BACKGROUND`.
 
 ---
 
@@ -103,7 +145,7 @@ public static final String[] DEFAULT_V1 = {
 };
 ```
 
-Centraliza URLs para no repetirlas en `AutomataApp` y el banner.
+Centraliza URLs para no repetirlas en `LaunchCoordinator` y los banners.
 
 ### `BrowserLauncher.java` (interface)
 
@@ -176,7 +218,7 @@ Un método: `Optional<TabContext> readActiveTab()`.
 
 Contrato que desacopla el monitor de CDP/X11.
 
-### `TabMonitor.java`
+### `TabMonitor.java` (v1, sin cambios)
 
 - `POLL_INTERVAL_MS = 500`
 - `printBanner(...)`: información inicial en terminal
@@ -185,6 +227,20 @@ Contrato que desacopla el monitor de CDP/X11.
 - `printContext(...)`: formato `[HH:mm:ss] ACTIVE | SITE | ...`
 
 Sufijos especiales: `(non_browser)`, `(browser_unknown_site)`.
+
+### `MultiTabReader.java` (interface, v2)
+
+Un método: `List<TabContext> readAllTabs()`.
+
+Contrato para lectura multi-pestaña. Implementado por `CdpTabReader`.
+
+### `MultiTabMonitor.java` (v2)
+
+- `POLL_INTERVAL_MS = 500`
+- Estado: `Map<String, TabContext> lastByTargetId`
+- Diff por ciclo: OPEN, CLOSE, ACTIVE, BACKGROUND
+- Filtro aplicado en reader (solo sitios conocidos)
+- `printContext(...)`: formato `[HH:mm:ss] EVENT | SITE | url=... | title=...`
 
 ---
 
@@ -210,12 +266,18 @@ Datos de una pestaña CDP: `id`, `title`, `url`, `webSocketDebuggerUrl`.
 
 ### `CdpTabReader.java`
 
-Implementa `TabReader`:
+Implementa `TabReader` y `MultiTabReader`:
 
+**v1 — `readActiveTab()`:**
 1. Lista targets HTTP.
 2. Busca el que tiene foco (`CdpFocusChecker`).
 3. Fallback: primer target de la lista.
 4. `SiteMatcher.match` con clase `"cdp"`.
+
+**v2 — `readAllTabs()`:**
+1. Lista targets HTTP (una llamada).
+2. Por cada target: focus check + match + filtro `Site != UNKNOWN`.
+3. Devuelve `TabContext` con `targetId` y `focused`.
 
 ### `CdpFocusChecker.java`
 
@@ -245,7 +307,7 @@ Devuelve `WindowInfo(title, windowClass)`.
 
 Implementa `TabReader` combinando `LinuxActiveWindowReader` + `SiteMatcher` (sin URL, solo título/clase).
 
-**Nota:** no está conectado en `AutomataApp` en v1; código preparado para X11.
+**Nota:** no conectado en los runners v1/v2; codigo preparado para X11.
 
 ---
 
@@ -253,9 +315,14 @@ Implementa `TabReader` combinando `LinuxActiveWindowReader` + `SiteMatcher` (sin
 
 | Archivo | Una línea |
 |---------|-----------|
-| `AutomataApp` | Main: perfil → navegador → CDP → monitor |
+| `AutomataApp` | Main: menu + router de versiones |
+| `VersionMenu` | Menu interactivo y args CLI |
+| `LaunchCoordinator` | Arranque compartido v1/v2 |
+| `AutomataV1Runner` | Orquestacion v1 |
+| `AutomataV2Runner` | Orquestacion v2 |
 | `Site` | Enum de sitios |
 | `TabContext` | Dato de una lectura |
+| `TabEvent` | Enum eventos v2 |
 | `SiteMatcher` | URL/título → Site |
 | `SiteTabs` | URLs por defecto |
 | `BrowserLauncher` | Interfaz abrir navegador |
@@ -265,12 +332,14 @@ Implementa `TabReader` combinando `LinuxActiveWindowReader` + `SiteMatcher` (sin
 | `ChromiumProfileDiscovery` | Lista perfiles en disco |
 | `ChromiumUserProfile` | Un perfil |
 | `ProfileSelector` | Menú consola |
-| `TabReader` | Interfaz leer pestaña |
-| `TabMonitor` | Bucle y logs |
+| `TabReader` | Interfaz leer pestaña (v1) |
+| `MultiTabReader` | Interfaz leer todas las pestañas (v2) |
+| `TabMonitor` | Bucle y logs v1 |
+| `MultiTabMonitor` | Bucle diff multi-pestaña v2 |
 | `CdpHttpClient` | HTTP a CDP |
 | `CdpJsonParser` | JSON → targets |
 | `CdpTarget` | Pestaña CDP |
-| `CdpTabReader` | TabReader vía CDP |
+| `CdpTabReader` | TabReader + MultiTabReader vía CDP |
 | `CdpFocusChecker` | Foco vía WebSocket |
 | `WaylandSupport` | Detecta Wayland |
 | `LinuxActiveWindowReader` | Ventana activa X11 |
